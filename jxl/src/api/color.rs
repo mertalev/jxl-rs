@@ -2021,18 +2021,8 @@ fn append_hdr_clut<D: SimdDescriptor>(
         let lum = rgb.map(|[r, g, b]| r.mul_add(lum_r, g.mul_add(lum_g, b * lum_b)));
         let mult = lum.map(&tone_map);
 
-        // Gamut map (desaturate out-of-gamut > 1.0 channels with preserve_saturation = 0.3)
-        let rgb: [_; BATCH] = std::array::from_fn(|v| {
-            let rgb = rgb[v].map(|c| c * mult[v]);
-            let lum = lum[v] * mult[v];
-            let max_clr = rgb[0].max(rgb[1]).max(rgb[2]);
-            let gray_mix = (D::F32Vec::splat(d, 0.7) * (max_clr - one) / (max_clr - lum))
-                .max(zero)
-                .min(one);
-            let gray_mix = max_clr.gt(one).if_then_else_f32(gray_mix, zero);
-            rgb.map(|c| gray_mix.mul_add(lum - c, c))
-        });
-        // 1 for points within the gamut.
+        let rgb: [_; BATCH] = std::array::from_fn(|v| rgb[v].map(|c| c * mult[v]));
+        // Scales a colour with a channel above 1.0 down until it fits, keeping hue and saturation.
         let rgb = rgb.map(|rgb| {
             let norm = one / rgb[0].max(rgb[1]).max(rgb[2]).max(one);
             rgb.map(|c| c * norm)
@@ -2231,6 +2221,17 @@ mod test {
             let i = 3 * ((r * HDR_LUT_DIM + g) * HDR_LUT_DIM + b);
             assert_eq!(pq[i..i + 3], pq_rgb);
             assert_eq!(hlg[i..i + 3], hlg_rgb);
+        }
+        // Primaries beyond the SDR peak keep their colour rather than turning toward white.
+        for (c, point) in [[white, 0, 0], [0, white, 0], [0, 0, white]]
+            .into_iter()
+            .enumerate()
+        {
+            let i = 3 * ((point[0] * HDR_LUT_DIM + point[1]) * HDR_LUT_DIM + point[2]);
+            for clut in [&pq, &hlg] {
+                let expected: [u8; 3] = std::array::from_fn(|k| if k == c { 255 } else { 0 });
+                assert_eq!(clut[i..i + 3], expected);
+            }
         }
     }
 
